@@ -1,0 +1,10 @@
+# This file is machine-generated - editing it directly is not advised
+
+julia_version = "1.13.4"
+manifest_format = "2.1"
+project_hash = "959473f64734974686d535ae459142d59a6cd12e"
+
+[[deps.llm-chat]]
+path = "."
+uuid = "f3a9c2d4-7b1e-4e8a-9c6d-2f5b8a1d0e37"
+version = "0.1.0"

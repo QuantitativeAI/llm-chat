@@ -2,7 +2,7 @@ module Tokenizer
 
 using ..GGUF
 
-export BPETokenizer, tokenize, detokenize, chat_prompt
+export BPETokenizer, tokenize, detokenize, chat_prompt, chat_prompt_qwen2
 
 # LLaMA pre-tokenization pattern (llama.cpp "llama-bpe")
 # NOTE: must stay on ONE line — whitespace inside a triple-quoted regex
@@ -148,13 +148,14 @@ function detokenize(tok::BPETokenizer, ids::AbstractVector{Int32})
 end
 
 # ---------------------------------------------------------------------------
-# Llama-3 chat template (simplified from tokenizer.chat_template in the file)
+# Chat templates
 # ---------------------------------------------------------------------------
 
+# Llama-3 chat template
+# ---------------------------------------------------------------------------
 # Matches the model's tokenizer.chat_template exactly:
 #   [bos] <|start_header_id|>{role}<|end_header_id|> {content}<|eot_id|>  (per message)
 #   <|start_header_id|>assistant<|end_header_id|>␠                      (trailing space)
-# Note: SPACE after <|end_header_id|>, nothing after <|eot_id|>.
 function chat_prompt(messages::Vector{<:Tuple{String,String}})
     io = IOBuffer()
     for (role, content) in messages
@@ -163,6 +164,34 @@ function chat_prompt(messages::Vector{<:Tuple{String,String}})
     end
     print(io, "<|start_header_id|>assistant<|end_header_id|> ")
     String(take!(io))
+end
+
+# Qwen2 chat template — matches the Jinja template from tokenizer.chat_template:
+#   {{'' + message['role'] + '\n' + message['content'] + '</think>\n'}}
+# If first message is not system, a default system prompt is prepended.
+function chat_prompt_qwen2(messages::Vector{<:Tuple{String,String}})
+    io = IOBuffer()
+    # If no system message, prepend default (matches GGUF template logic)
+    has_system = !isempty(messages) && messages[1][1] == "system"
+    if !has_system
+        print(io, "system\nYou are a helpful assistant.\n</think>")
+    end
+    for (role, content) in messages
+        print(io, "
+{role}\n", strip(content), "\n", "</think>")
+    end
+    print(io, "
+assistant")
+    String(take!(io))
+end
+
+# Generic dispatcher that selects the right template by symbol.
+function chat_prompt_template(kind::Symbol, messages::Vector{<:Tuple{String,String}})
+    if kind === :qwen2
+        return chat_prompt_qwen2(messages)
+    else
+        return chat_prompt(messages)
+    end
 end
 
 end # module
