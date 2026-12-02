@@ -1,0 +1,9 @@
+# LLaMA model config (default)
+model_path  = "/mnt/models/llama/Llama-3.2-1B-Instruct-Q8_0.gguf"
+max_seq     = 2048
+temperature = 0.8
+top_k       = 40
+top_p       = 0.9
+max_tokens  = 256
+arch        = "llama"
+chat_template = "llama3"
