@@ -1,5 +1,5 @@
 # Qwen2-7B-Instruct config
-model_path  = "/home/michael/Downloads/qwen2-7b-instruct-q8_0.gguf"
+model_path  = "/mnt/models/Qwen/qwen2-7b-instruct-q8_0.gguf"
 max_seq     = 4096
 temperature = 0.7
 top_k       = 50
