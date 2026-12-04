@@ -13,20 +13,21 @@ const LLAMA_BPE_RE = r"""(?i:'(?:s|t|re|ve|m|ll|d))|[^\r\n\p{L}\p{N}]?[\p{L}\p{M
 # (possibly non-ASCII) codepoint. Printable ASCII maps to itself; the rest
 # map into the 256..511 range in byte order. E.g. byte 0x20 (space) -> U+0120 "Ġ".
 function bytes_to_unicode()
-    bs = Int[vcat(collect(0x21:0x7e), collect(0xa1:0xac), collect(0xae:0xff))...]
-    cs = copy(bs)
+    printable = Set(vcat(collect(0x21:0x7e), collect(0xa1:0xac), collect(0xae:0xff)))
+    bs = Int[]
+    cs = Int[]
     n = 0
     for b in 0:255
-        if !isin(bs, b)
-            push!(bs, b)
+        push!(bs, b)
+        if b in printable
+            push!(cs, b)
+        else
             push!(cs, 256 + n)
             n += 1
         end
     end
     Dict(bs[i] => cs[i] for i in eachindex(bs))
 end
-
-isin(v, x) = any(==(x), v)
 
 struct BPETokenizer
     id_to_token::Vector{String}            # token id -> string
@@ -91,12 +92,11 @@ end
 # Every UTF-8 byte of the text is replaced by its byte-representation
 # (e.g. space 0x20 -> "Ġ", em-dash byte 0xE2 -> "â"), matching how the
 # vocab strings are stored.
-function _piece_units(tok::BPETokenizer, piece::SubString{String})
+function _piece_units(tok::BPETokenizer, piece::AbstractString)
     units = Vector{Vector{UInt8}}()
-    for c in piece
-        for b in codeunits(string(c))
-            push!(units, copy(tok.byte_repr[b+1]))
-        end
+    sizehint!(units, ncodeunits(piece))
+    for b in codeunits(piece)   # iterate bytes directly — no per-char String alloc
+        push!(units, tok.byte_repr[b+1])  # shared vectors: entries are never mutated in place
     end
     units
 end
@@ -177,11 +177,9 @@ function chat_prompt_qwen2(messages::Vector{<:Tuple{String,String}})
         print(io, "system\nYou are a helpful assistant.\n</think>")
     end
     for (role, content) in messages
-        print(io, "
-{role}\n", strip(content), "\n", "</think>")
+        print(io, "\n$role\n", strip(content), "\n", "</think>")
     end
-    print(io, "
-assistant")
+    print(io, "\nassistant")
     String(take!(io))
 end
 

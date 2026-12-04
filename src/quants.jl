@@ -6,6 +6,12 @@ using LinearAlgebra
 export AbstractWeight, F32Weight, QuantWeight, dequantize, gemv, mm
 
 function threads_for(f, n::Int)
+    if n < 512  # task-spawn overhead dominates for small tensors
+        for i in 1:n
+            f(i)
+        end
+        return nothing
+    end
     nt = Threads.nthreads()
     chunk = cld(n, nt)
     @sync for t in 1:nt
@@ -27,22 +33,25 @@ struct F32Weight <: AbstractWeight
     A::AbstractArray{Float32}
 end
 
-struct QuantWeight <: AbstractWeight
+mutable struct QuantWeight <: AbstractWeight
     bytes::AbstractVector{UInt8}
     dtype::UInt32
     rows::Int
     cols::Int
-    cached::Matrix{Float32}  # cached dequantized weight
+    cached::Matrix{Float32}  # dequantized weight stored TRANSPOSED (cols, rows)
+                             # so the dequant kernels write contiguously
+    filled::Bool
     function QuantWeight(bytes, dtype, rows, cols)
-        new(bytes, dtype, rows, cols, zeros(Float32, rows, cols))
+        new(bytes, dtype, rows, cols, Matrix{Float32}(undef, cols, rows), false)
     end
 end
 
 dequantize(w::F32Weight) = w.A
 
 function dequantize(w::QuantWeight)
-    # Return cached dequantized weight (caller must ensure it's been filled)
-    w.cached
+    # logical (rows, cols) matrix; lazily fills the cache if needed
+    w.filled || dequantize!(w)
+    collect(transpose(w.cached))
 end
 
 function dequantize!(w::QuantWeight)
@@ -53,7 +62,8 @@ function dequantize!(w::QuantWeight)
     else
         error("unsupported quant dtype $(w.dtype)")
     end
-    return w.cached
+    w.filled = true
+    return w.cached  # storage, transposed: (cols, rows)
 end
 
 function _dequant_q8_0!(w::QuantWeight)
@@ -61,14 +71,14 @@ function _dequant_q8_0!(w::QuantWeight)
     @assert cols % 32 == 0
     b = w.bytes
     nb = cols ÷ 32
-    W = w.cached
+    W = w.cached  # (cols, rows): writes to W[j*32+i, r] are contiguous
     threads_for(rows) do r
         base = (r - 1) * nb * 34
         @inbounds @simd for j in 0:nb-1
             d   = f16_to_f32(b[base + j*34 + 1], b[base + j*34 + 2])
             off = base + j*34 + 2
             @simd for i in 1:32
-                W[r, j*32 + i] = d * Float32(reinterpret(Int8, b[off + i]))
+                W[j*32 + i, r] = d * Float32(reinterpret(Int8, b[off + i]))
             end
         end
     end
@@ -79,15 +89,15 @@ function _dequant_q4_0!(w::QuantWeight)
     @assert cols % 32 == 0
     b = w.bytes
     nb = cols ÷ 32
-    W = w.cached
+    W = w.cached  # (cols, rows): writes to W[j*32+..., r] are contiguous
     threads_for(rows) do r
         base = (r - 1) * nb * 18
         @inbounds @simd for j in 0:nb-1
             d = f16_to_f32(b[base + j*18 + 1], b[base + j*18 + 2])
             @simd for i in 0:15
                 qbyte = b[base + j*18 + 2 + 1 + i]
-                W[r, j*32 + 2i + 1] = d * (Float32(qbyte & 0x0f) - 8)
-                W[r, j*32 + 2i + 2] = d * (Float32(qbyte >>> 4)  - 8)
+                W[j*32 + 2i + 1, r] = d * (Float32(qbyte & 0x0f) - 8)
+                W[j*32 + 2i + 2, r] = d * (Float32(qbyte >>> 4)  - 8)
             end
         end
     end
@@ -96,7 +106,12 @@ end
 
 function gemv(w::QuantWeight, x::AbstractVector{Float32})
     y = Vector{Float32}(undef, w.rows)
-    _gemv_q8_0!(y, w, x)
+    if w.dtype == 0x08
+        _gemv_q8_0!(y, w, x)              # fused dequant-GEMV: decode hot path
+    else
+        w.filled || dequantize!(w)
+        mul!(y, transpose(w.cached), x)      # BLAS gemv on transposed storage: -> y(rows)
+    end
     y
 end
 
@@ -126,13 +141,13 @@ function mm(w::AbstractWeight, X::Matrix{Float32})
         y = mm(w, X[:, 1])
         return reshape(y, (length(y), 1))
     end
-    # Prefill: use cached dequantized weight
     if w isa QuantWeight
-        A = dequantize(w)
-    else
-        A = w.A
+        w.filled || dequantize!(w)
+        # storage is transposed (cols, rows); BLAS takes the transposed A
+        # operand for free via an op flag
+        return transpose(w.cached) * X
     end
-    A * X
+    w.A * X
 end
 
 function mm(w::AbstractWeight, x::AbstractVector{Float32})
